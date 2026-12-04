@@ -15,6 +15,46 @@ Everything is plain HTML, CSS and JavaScript with no libraries and no network ca
 - **Click a planet** — scan it, once the ship is close enough.
 - **Fly close to a world** — its resources come aboard automatically.
 
+## Worlds of Halcyon
+
+Six worlds circle the star, each with something worth bringing home:
+
+- **Vermilion** — rust-red deserts, iron ore, 40 units.
+- **Thalassa** — a blue marble of frozen oceans, water ice, 60 units.
+- **Aurelia** — ringed and gilded, gold dust, 120 units.
+- **Myrrh** — violet storms over crystal fields, crystal shards, 90 units.
+- **Cinder** — a grey giant's moon, helium-3, 150 units.
+- **Pale** — the far pale world, relic alloy, 200 units.
+
+Charting a world pays a 25-credit survey bonus on top of what its resources
+are worth. The further a world orbits, the richer it is — and the more fuel
+it costs to reach.
+
+## Tips for pilots
+
+- Fuel is the only real enemy. Thrust in short burns and let the ship drift;
+  holding a key down all the way across the system will leave you stranded.
+- Space is the brake. Tap it to kill speed before you overshoot a world.
+- You do not need to stop to harvest: drifting within range of a world
+  scoops its yield automatically. Scanning is the only part that asks you
+  to hold still — click the world, then wait for the ring to close.
+- The log on the right records every discovery, so you can see at a glance
+  which worlds are charted, which are harvested, and how far the rest are.
+
+## What is in this repo
+
+- `main.ts` — the hand-in script: copies `game/` and `screenshots/` into the
+  output folder and writes `dossier.json` for the judge.
+- `game/index.html` — the page: header stats, canvas, world list, ship's log.
+- `game/src/config.js` — the Halcyon system and the ship's tuning numbers.
+- `game/src/world.js` — the state: ship, worlds, scanning, harvesting, log.
+- `game/src/render.js` — everything drawn, from the starfield to the ship.
+- `game/src/main.js` — the game loop, the HUD, and the screenshot states.
+- `game/src/input.js` — keyboard and mouse.
+- `game/src/random.js` — the seeded generator behind the starfield.
+- `screenshots/` — four stills of the game running: title, flight, scan,
+  and a late game with three worlds charted.
+
 ## Run it
 
 ```sh

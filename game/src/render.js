@@ -75,6 +75,9 @@ function drawStar(ctx, cam) {
 }
 
 function drawWorld(ctx, world, p, cam, w, h) {
+  // One world, drawn where it is right now. Worlds off the screen are
+  // skipped outright: the camera only ever shows a slice of the system,
+  // and there is no point painting what the pilot cannot see.
   const pos = planetAt(p, world.time);
   const px = pos.x - cam.x;
   const py = pos.y - cam.y;
