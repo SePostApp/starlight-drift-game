@@ -1,32 +1,50 @@
-// Starlight Drift — keyboard and mouse input.
-export function createInput(canvas) {
-  const keys = new Set();
-  const input = {
-    keys,
-    // Mouse position in canvas CSS pixels (converted to world coords by main).
-    mouse: { x: 0, y: 0, clicked: false, clickX: 0, clickY: 0 },
-    up: () => keys.has("KeyW") || keys.has("ArrowUp"),
-    down: () => keys.has("KeyS") || keys.has("ArrowDown"),
-    left: () => keys.has("KeyA") || keys.has("ArrowLeft"),
-    right: () => keys.has("KeyD") || keys.has("ArrowRight"),
-    brake: () => keys.has("Space"),
+// Starlight Drift — keyboard and mouse, kept in one small place.
+//
+// The canvas never reads keys itself. This module owns the listeners and
+// hands the game a plain object: which way the pilot is pushing, whether the
+// brake is held, and where the mouse is (plus the last click, once).
+
+export function bindInput(canvas) {
+  const held = new Set();
+  const mouse = { x: 0, y: 0, px: 0, py: 0, pressed: false };
+
+  const ctl = {
+    held,
+    mouse,
+    // A unit vector for the thrust direction, or {x: 0, y: 0} when idle.
+    axis() {
+      let x = 0;
+      let y = 0;
+      if (held.has("KeyW") || held.has("ArrowUp")) y -= 1;
+      if (held.has("KeyS") || held.has("ArrowDown")) y += 1;
+      if (held.has("KeyA") || held.has("ArrowLeft")) x -= 1;
+      if (held.has("KeyD") || held.has("ArrowRight")) x += 1;
+      const len = Math.hypot(x, y);
+      return len > 0 ? { x: x / len, y: y / len } : { x: 0, y: 0 };
+    },
+    braking() {
+      return held.has("Space");
+    },
   };
-  window.addEventListener("keydown", (e) => {
-    if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) e.preventDefault();
-    keys.add(e.code);
+
+  window.addEventListener("keydown", (ev) => {
+    if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(ev.code)) ev.preventDefault();
+    held.add(ev.code);
   });
-  window.addEventListener("keyup", (e) => keys.delete(e.code));
-  window.addEventListener("blur", () => keys.clear());
-  canvas.addEventListener("mousemove", (e) => {
-    const r = canvas.getBoundingClientRect();
-    input.mouse.x = e.clientX - r.left;
-    input.mouse.y = e.clientY - r.top;
+  window.addEventListener("keyup", (ev) => held.delete(ev.code));
+  window.addEventListener("blur", () => held.clear());
+
+  canvas.addEventListener("mousemove", (ev) => {
+    const box = canvas.getBoundingClientRect();
+    mouse.x = ev.clientX - box.left;
+    mouse.y = ev.clientY - box.top;
   });
-  canvas.addEventListener("click", (e) => {
-    const r = canvas.getBoundingClientRect();
-    input.mouse.clickX = e.clientX - r.left;
-    input.mouse.clickY = e.clientY - r.top;
-    input.mouse.clicked = true;
+  canvas.addEventListener("click", (ev) => {
+    const box = canvas.getBoundingClientRect();
+    mouse.px = ev.clientX - box.left;
+    mouse.py = ev.clientY - box.top;
+    mouse.pressed = true;
   });
-  return input;
+
+  return ctl;
 }

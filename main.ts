@@ -1,15 +1,20 @@
-// Starlight Drift — a space exploration game for make.fun's best-space-exploration-game bounty.
-// The game is this directory's game/ folder: plain static files a desktop browser loads offline
-// (game/index.html and its ES modules, no library and no network request). This program hands it
-// in: it copies game/ and screenshots/ from beside this file to /output and writes
-// /output/dossier.json, the summary the judge reads, with the vendored make.fun library.
-// The game: pilot the drift-ship Alderaan's Wake through the Halcyon system, scan six worlds,
-// harvest their resources, and bring the chart home. Put your 3 or 4 PNG or JPEG screenshots in
-// screenshots/ (the first by name is the cover) and run it.
+// Starlight Drift — the hand-in for make.fun's best-space-exploration-game bounty.
 //
-// Serve it locally with `node serve.ts`, then open http://localhost:8080.
-// Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
-//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+// What this folder holds is a game that runs as plain static files: open
+// game/index.html in a desktop browser and it plays offline, no libraries,
+// no network. This script is the envelope: it copies game/ and screenshots/
+// into the output folder and writes dossier.json there, the summary the
+// judge reads, using the vendored make.fun library beside it.
+//
+// The game itself: fly the survey ship Alderaan's Wake around the star
+// Halcyon, chart its six uncharted worlds, scoop what each one offers, and
+// bring the map home before the tanks run dry. Keep three or four PNG or
+// JPEG screenshots in screenshots/ — the first by name becomes the cover.
+//
+// To try it locally: serve this folder (for example `python3 -m http.server`
+// inside game/) and open the page it prints. To hand it in outside the
+// grader's container, point MAKEFUN_OUTPUT_DIR at a folder and run:
+//   MAKEFUN_OUTPUT_DIR=out node main.ts
 
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';

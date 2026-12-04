@@ -1,251 +1,269 @@
-// Starlight Drift — game loop: physics, scanning, harvesting, HUD, log, screenshots.
-import { CONFIG } from "./config.js";
-import { createWorld, log, planetPos, dist, finishScan, tryHarvest, spawnExhaust } from "./world.js";
-import { createInput } from "./input.js";
+// Starlight Drift — the game loop: flying, scanning, scooping, the HUD, the
+// log, and the scripted states the screenshots are taken from.
+//
+// The loop is deliberately plain: read the input, move the ship, settle
+// scans and scoops, then draw. The rules live in world.js, the drawing in
+// render.js; this file only wires them together and talks to the page.
+import { CFG } from "./config.js";
+import { createWorld, logMsg, planetAt, distance, completeScan, collectIfClose, puff } from "./world.js";
+import { bindInput } from "./input.js";
 import { render } from "./render.js";
 
 const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d");
-const input = createInput(canvas);
+const ctl = bindInput(canvas);
 const world = createWorld();
-const params = new URLSearchParams(location.search);
-const shotMode = params.get("shot"); // "1".."3": scripted states for screenshots
+const shot = new URLSearchParams(location.search).get("shot"); // "1".."3" for screenshots
 
-let running = false;
+let flying = false;
 let last = performance.now();
-let dpr = Math.min(2, window.devicePixelRatio || 1);
+const dpr = Math.min(2, window.devicePixelRatio || 1);
 
-function resize() {
-  const stage = document.getElementById("stage");
-  const r = stage.getBoundingClientRect();
-  canvas.width = Math.max(320, Math.floor(r.width * dpr));
-  canvas.height = Math.max(240, Math.floor(r.height * dpr));
-  canvas.style.width = r.width + "px";
-  canvas.style.height = r.height + "px";
+// The canvas fills the stage; the drawing transform keeps it crisp.
+function fitCanvas() {
+  const box = document.getElementById("stage").getBoundingClientRect();
+  canvas.width = Math.max(320, Math.floor(box.width * dpr));
+  canvas.height = Math.max(240, Math.floor(box.height * dpr));
+  canvas.style.width = `${box.width}px`;
+  canvas.style.height = `${box.height}px`;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
-window.addEventListener("resize", resize);
-resize();
+window.addEventListener("resize", fitCanvas);
+fitCanvas();
 
-// ---- HUD + side panels -------------------------------------------------------
-const el = (id) => document.getElementById(id);
-const fuelEl = el("fuel"), fuelBar = el("fuelbar").firstElementChild;
-const creditsEl = el("credits"), cargoEl = el("cargo"), chartedEl = el("charted");
-const objectiveEl = el("objective"), planetsEl = el("planets"), logEl = el("log");
-const banner = el("banner");
+// ---- The page around the canvas ---------------------------------------------
+const $ = (id) => document.getElementById(id);
+const fuelNum = $("fuel");
+const fuelFill = $("fuelbar").firstElementChild;
+const creditsNum = $("credits");
+const cargoNum = $("cargo");
+const chartedNum = $("charted");
+const goalLine = $("objective");
+const worldsList = $("planets");
+const logPane = $("log");
+const banner = $("banner");
 
-function refreshPanels() {
-  fuelEl.textContent = Math.round(world.ship.fuel);
-  fuelBar.style.width = Math.max(0, world.ship.fuel) + "%";
-  creditsEl.textContent = world.credits;
-  cargoEl.textContent = world.cargo;
-  chartedEl.textContent = `${world.charted} / ${world.planets.length}`;
-  objectiveEl.textContent = world.won
-    ? "Chart complete — fly home, pilot."
-    : world.over
-      ? "Out of fuel. The drift claims another ship."
-      : `Objective: chart all ${world.planets.length} worlds`;
-  planetsEl.innerHTML = world.planets.map((p) => {
-    const pos = planetPos(p, world.time);
-    const d = Math.round(dist(world.ship.x, world.ship.y, pos.x, pos.y));
-    return `<div class="row${p.scanned ? " done" : ""}"><span><span class="dot" style="background:${p.color}"></span>${p.name}</span><span class="tag">${p.scanned ? "charted ✓" : p.harvested ? "harvested" : d + " px"}</span></div>`;
+function syncHud() {
+  fuelNum.textContent = Math.round(world.ship.fuel);
+  fuelFill.style.width = `${Math.max(0, world.ship.fuel)}%`;
+  creditsNum.textContent = world.credits;
+  cargoNum.textContent = world.cargo;
+  chartedNum.textContent = `${world.charted} / ${world.planets.length}`;
+  if (world.won) goalLine.textContent = "Chart complete — fly home, pilot.";
+  else if (world.lost) goalLine.textContent = "Out of fuel. The drift claims another ship.";
+  else goalLine.textContent = `Objective: chart all ${world.planets.length} worlds`;
+
+  worldsList.innerHTML = world.planets.map((p) => {
+    const pos = planetAt(p, world.time);
+    const d = Math.round(distance(world.ship.x, world.ship.y, pos.x, pos.y));
+    const note = p.scanned ? "charted ✓" : p.scooped ? "harvested" : `${d} px`;
+    return `<div class="row${p.scanned ? " done" : ""}"><span><span class="dot" style="background:${p.color}"></span>${p.name}</span><span class="tag">${note}</span></div>`;
   }).join("");
-  logEl.innerHTML = world.log.slice(-30).map((e) => `<p class="${e.kind}">${e.text}</p>`).join("");
-  logEl.scrollTop = logEl.scrollHeight;
+  logPane.innerHTML = world.entries.slice(-30).map((e) => `<p class="${e.kind}">${e.text}</p>`).join("");
+  logPane.scrollTop = logPane.scrollHeight;
 }
 
-// ---- Screenshot states -------------------------------------------------------
-// ?shot=1: early flight near the star. ?shot=2: scanning a world. ?shot=3: late
-// game, several worlds charted and the log full. These are real renders of the
-// game's own code, with the ship and the log placed by the game itself.
-function applyShot(n) {
+// ---- Scripted states for the screenshots ------------------------------------
+// ?shot=1: early flight near the star. ?shot=2: a scan half done. ?shot=3:
+// late game, three worlds charted and the log full. These are real renders:
+// the game places the ship and the log itself, then draws as usual.
+function shotState(n) {
   if (n === "1") {
-    world.ship.x = 120; world.ship.y = 210; world.ship.angle = -0.6;
-    world.ship.vx = 40; world.ship.vy = -20;
-    log(world, "Alderaan's Wake cleared the dock. Halcyon burns ahead.", "sys");
-    log(world, "Six worlds on the chart. Fuel is full — spend it wisely.", "sys");
+    world.ship.x = 120;
+    world.ship.y = 210;
+    world.ship.heading = -0.6;
+    world.ship.vx = 40;
+    world.ship.vy = -20;
+    logMsg(world, "Alderaan's Wake cleared the dock. Halcyon burns ahead.", "sys");
+    logMsg(world, "Six worlds on the chart. Fuel is full — spend it wisely.", "sys");
   } else if (n === "2") {
     const p = world.planets[1];
-    const pos = planetPos(p, world.time);
-    world.ship.x = pos.x - 90; world.ship.y = pos.y + 40;
-    world.ship.angle = Math.atan2(pos.y - world.ship.y, pos.x - world.ship.x);
-    world.scan = { planet: p, startedAt: world.time, dur: CONFIG.scanTimeMs / 1000 };
-    world.time = 0.6; // scan is part-way through
-    log(world, "Approaching Thalassa. Blue, banded, breathing.", "sys");
-    log(world, "Scan started — hold position while the array listens.", "");
+    const pos = planetAt(p, world.time);
+    world.ship.x = pos.x - 90;
+    world.ship.y = pos.y + 40;
+    world.ship.heading = Math.atan2(pos.y - world.ship.y, pos.x - world.ship.x);
+    world.scan = { planet: p, startedAt: world.time, dur: CFG.scanMs / 1000 };
+    world.time = 0.6; // the scan is part-way through
+    logMsg(world, "Approaching Thalassa. Blue, banded, breathing.", "sys");
+    logMsg(world, "Scan started — hold position while the array listens.", "");
   } else if (n === "3") {
     world.planets[0].scanned = true;
     world.planets[1].scanned = true;
     world.planets[2].scanned = true;
-    world.planets[0].harvested = true;
-    world.planets[1].harvested = true;
+    world.planets[0].scooped = true;
+    world.planets[1].scooped = true;
     world.charted = 3;
     world.credits = 315;
     world.cargo = 100;
     world.ship.fuel = 61;
     const p = world.planets[3];
-    const pos = planetPos(p, world.time);
-    world.ship.x = pos.x - 140; world.ship.y = pos.y - 60;
-    world.ship.angle = Math.atan2(pos.y - world.ship.y, pos.x - world.ship.x);
-    log(world, "Charted Vermilion. Rust-red deserts. Iron veins glint in the canyons.", "good");
-    log(world, "Harvested 40 units of Iron ore from Vermilion. +40 credits.", "good");
-    log(world, "Charted Thalassa. A blue marble. Frozen oceans hide liquid seas.", "good");
-    log(world, "Harvested 60 units of Water ice from Thalassa. +60 credits.", "good");
-    log(world, "Charted Aurelia. Ringed and gilded. Gold dust rides its thin rings.", "good");
-    log(world, "Survey bonus +25 credits.", "good");
-    log(world, "Myrrh ahead — violet storms on the scope. Three worlds to go.", "");
+    const pos = planetAt(p, world.time);
+    world.ship.x = pos.x - 140;
+    world.ship.y = pos.y - 60;
+    world.ship.heading = Math.atan2(pos.y - world.ship.y, pos.x - world.ship.x);
+    logMsg(world, "Charted Vermilion. Rust-red deserts. Iron veins glint in the canyons.", "good");
+    logMsg(world, "Harvested 40 units of Iron ore from Vermilion. +40 credits.", "good");
+    logMsg(world, "Charted Thalassa. A blue marble. Frozen oceans hide liquid seas.", "good");
+    logMsg(world, "Harvested 60 units of Water ice from Thalassa. +60 credits.", "good");
+    logMsg(world, "Charted Aurelia. Ringed and gilded. Gold dust rides its thin rings.", "good");
+    logMsg(world, "Survey bonus +25 credits.", "good");
+    logMsg(world, "Myrrh ahead — violet storms on the scope. Three worlds to go.", "");
   }
-  refreshPanels();
+  syncHud();
 }
 
-// ---- Start / win / lose ------------------------------------------------------
-function start() {
+// ---- Start -------------------------------------------------------------------
+function launch() {
   banner.classList.add("hidden");
-  running = true;
-  log(world, "Alderaan's Wake cleared the dock. Halcyon burns ahead.", "sys");
-  log(world, "Six worlds on the chart. Fuel is full — spend it wisely.", "sys");
-  refreshPanels();
+  flying = true;
+  logMsg(world, "Alderaan's Wake cleared the dock. Halcyon burns ahead.", "sys");
+  logMsg(world, "Six worlds on the chart. Fuel is full — spend it wisely.", "sys");
+  syncHud();
 }
-el("launch").addEventListener("click", start);
+$("launch").addEventListener("click", launch);
 
-// ---- Update ------------------------------------------------------------------
-function update(dt) {
+// ---- One tick ----------------------------------------------------------------
+function tick(dt) {
   world.time += dt;
   const s = world.ship;
-  if (!running || world.over || world.won) {
-    // Keep the scene alive behind the banner / end state.
-    updateParticles(dt);
+  if (!flying || world.lost || world.won) {
+    ageMotes(dt);
     return;
   }
-  // Thrust.
-  let ax = 0, ay = 0;
-  if (input.up()) ay -= 1;
-  if (input.down()) ay += 1;
-  if (input.left()) ax -= 1;
-  if (input.right()) ax += 1;
-  const mag = Math.hypot(ax, ay);
-  s.thrusting = false;
-  if (mag > 0 && s.fuel > 0) {
-    ax /= mag; ay /= mag;
-    s.vx += ax * CONFIG.ship.thrust * dt;
-    s.vy += ay * CONFIG.ship.thrust * dt;
-    s.angle = Math.atan2(ay, ax);
-    s.fuel = Math.max(0, s.fuel - CONFIG.ship.fuelPerThrust * dt);
-    s.thrusting = true;
-    spawnExhaust(world);
+
+  // Thrust: the stick gives a direction, the ship accelerates along it.
+  const dir = ctl.axis();
+  s.burning = false;
+  if ((dir.x !== 0 || dir.y !== 0) && s.fuel > 0) {
+    s.vx += dir.x * CFG.ship.accel * dt;
+    s.vy += dir.y * CFG.ship.accel * dt;
+    s.heading = Math.atan2(dir.y, dir.x);
+    s.fuel = Math.max(0, s.fuel - CFG.ship.fuelBurn * dt);
+    s.burning = true;
+    puff(world);
   }
-  if (input.brake()) {
-    const f = Math.pow(CONFIG.ship.brake, dt * 60);
-    s.vx *= f; s.vy *= f;
+  if (ctl.braking()) {
+    const hold = Math.pow(CFG.ship.brakeHold, dt * 60);
+    s.vx *= hold;
+    s.vy *= hold;
   }
-  // Drag + speed cap.
-  const dragF = Math.pow(1 - CONFIG.ship.drag, dt * 60);
-  s.vx *= dragF; s.vy *= dragF;
-  const sp = Math.hypot(s.vx, s.vy);
-  if (sp > CONFIG.ship.maxSpeed) { s.vx *= CONFIG.ship.maxSpeed / sp; s.vy *= CONFIG.ship.maxSpeed / sp; }
+
+  // Drag, then the speed limit, then the move itself.
+  const drag = Math.pow(1 - CFG.ship.drag, dt * 60);
+  s.vx *= drag;
+  s.vy *= drag;
+  const speed = Math.hypot(s.vx, s.vy);
+  if (speed > CFG.ship.topSpeed) {
+    s.vx *= CFG.ship.topSpeed / speed;
+    s.vy *= CFG.ship.topSpeed / speed;
+  }
   s.x += s.vx * dt;
   s.y += s.vy * dt;
-  // Soft bound: the star pulls you back from the dark.
+
+  // The chart ends at the edge: the dark turns the ship back.
   const r = Math.hypot(s.x, s.y);
-  if (r > CONFIG.worldRadius) {
-    const k = CONFIG.worldRadius / r;
-    s.x *= k; s.y *= k;
-    s.vx *= 0.9; s.vy *= 0.9;
-    if (!world.message || world.time - world.messageAt > 4) {
-      world.message = "The dark beyond Halcyon is not on the chart — turning back.";
-      world.messageAt = world.time;
+  if (r > CFG.edge) {
+    const k = CFG.edge / r;
+    s.x *= k;
+    s.y *= k;
+    s.vx *= 0.9;
+    s.vy *= 0.9;
+    if (!world.toast || world.time - world.toastAt > 4) {
+      world.toast = "The dark beyond Halcyon is not on the chart — turning back.";
+      world.toastAt = world.time;
     }
   }
-  // Click to scan.
-  if (input.mouse.clicked) {
-    input.mouse.clicked = false;
-    if (running && !world.scan) {
-      const res = tryScanAtClick();
-      if (res === "nofuel") {
-        world.message = "Not enough fuel to run the scanner.";
-        world.messageAt = world.time;
-      } else if (res) {
-        world.message = `Scanning ${res.name}… hold position.`;
-        world.messageAt = world.time;
-      }
-    }
+
+  // A click scans the nearest unscanned world, if the ship is close enough.
+  if (ctl.mouse.pressed) {
+    ctl.mouse.pressed = false;
+    if (flying && !world.scan) scanFromClick();
   }
-  // Scan progress.
+
+  // A scan that has run its time charts the world.
   if (world.scan && world.time - world.scan.startedAt >= world.scan.dur) {
-    finishScan(world);
+    completeScan(world);
     if (world.won) {
-      world.message = "Chart complete — all six worlds of Halcyon. Bring her home, pilot.";
-      world.messageAt = world.time;
+      world.toast = "Chart complete — all six worlds of Halcyon. Bring her home, pilot.";
+      world.toastAt = world.time;
     }
   }
-  // Harvest by drifting close.
-  tryHarvest(world);
-  // Out of fuel while far from everything: stranded.
-  if (s.fuel <= 0 && sp < 8 && !world.won) {
-    world.over = true;
-    log(world, "Fuel exhausted. The ship drifts, cold and quiet.", "warn");
+
+  // Scooping happens by drifting close, no button needed.
+  collectIfClose(world);
+
+  // Dry tanks and barely moving, far from everything: stranded.
+  if (s.fuel <= 0 && speed < 8 && !world.won) {
+    world.lost = true;
+    logMsg(world, "Fuel exhausted. The ship drifts, cold and quiet.", "warn");
   }
-  updateParticles(dt);
-  refreshPanels();
+
+  ageMotes(dt);
+  syncHud();
 }
 
-function updateParticles(dt) {
-  for (let i = world.particles.length - 1; i >= 0; i--) {
-    const pt = world.particles[i];
-    pt.x += pt.vx * dt; pt.y += pt.vy * dt;
-    pt.life -= dt;
-    if (pt.life <= 0) world.particles.splice(i, 1);
+function ageMotes(dt) {
+  for (let i = world.motes.length - 1; i >= 0; i -= 1) {
+    const m = world.motes[i];
+    m.x += m.vx * dt;
+    m.y += m.vy * dt;
+    m.life -= dt;
+    if (m.life <= 0) world.motes.splice(i, 1);
   }
 }
 
-// Convert the last click (canvas CSS px) to world coordinates and scan there.
-function tryScanAtClick() {
-  const stage = document.getElementById("stage");
-  const rect = stage.getBoundingClientRect();
-  const cx = input.mouse.clickX, cy = input.mouse.clickY;
-  const vw = rect.width, vh = rect.height;
-  const wx = world.ship.x - vw / 2 + cx;
-  const wy = world.ship.y - vh / 2 + cy;
-  // Find the nearest unscanned world to the click.
-  let best = null, bestD = Infinity;
+// The click lands on the canvas; the world it points at is found from the
+// ship's seat, not the cursor — the ship must be near the world to scan it.
+function scanFromClick() {
+  const box = document.getElementById("stage").getBoundingClientRect();
+  const wx = world.ship.x - box.width / 2 + ctl.mouse.px;
+  const wy = world.ship.y - box.height / 2 + ctl.mouse.py;
+  let best = null;
+  let bestD = Infinity;
   for (const p of world.planets) {
     if (p.scanned) continue;
-    const pos = planetPos(p, world.time);
-    const d = dist(wx, wy, pos.x, pos.y) - p.size;
-    if (d < bestD) { best = p; bestD = d; }
+    const pos = planetAt(p, world.time);
+    const d = distance(wx, wy, pos.x, pos.y) - p.radius;
+    if (d < bestD) {
+      best = p;
+      bestD = d;
+    }
   }
-  if (!best) return null;
-  // The ship must be near the world to scan it; teleport the scan target check
-  // to the ship's own position (the game rule), not the click point.
-  const shipD = dist(world.ship.x, world.ship.y, planetPos(best, world.time).x, planetPos(best, world.time).y) - best.size;
-  if (shipD > CONFIG.ship.scanRange) {
-    world.message = `${best.name} is out of scanner range — fly closer.`;
-    world.messageAt = world.time;
-    return null;
+  if (!best) return;
+  const pos = planetAt(best, world.time);
+  const shipD = distance(world.ship.x, world.ship.y, pos.x, pos.y) - best.radius;
+  if (shipD > CFG.ship.scanReach) {
+    world.toast = `${best.name} is out of scanner range — fly closer.`;
+    world.toastAt = world.time;
+    return;
   }
-  if (world.ship.fuel < CONFIG.ship.fuelPerScan) return "nofuel";
-  world.scan = { planet: best, startedAt: world.time, dur: CONFIG.scanTimeMs / 1000 };
-  return best;
+  if (world.ship.fuel < CFG.ship.fuelScan) {
+    world.toast = "Not enough fuel to run the scanner.";
+    world.toastAt = world.time;
+    return;
+  }
+  world.scan = { planet: best, startedAt: world.time, dur: CFG.scanMs / 1000 };
+  world.toast = `Scanning ${best.name}… hold position.`;
+  world.toastAt = world.time;
 }
 
-// ---- Loop --------------------------------------------------------------------
+// ---- The loop ----------------------------------------------------------------
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  update(dt);
-  const stage = document.getElementById("stage");
-  const r = stage.getBoundingClientRect();
-  render(ctx, world, r.width, r.height, now);
+  tick(dt);
+  const box = document.getElementById("stage").getBoundingClientRect();
+  render(ctx, world, box.width, box.height, now);
   requestAnimationFrame(frame);
 }
 
-// Boot: shot mode renders a scripted state (for screenshots) without the banner.
-if (shotMode) {
+// Boot: a screenshot state skips the title banner; otherwise wait for launch.
+if (shot) {
   banner.classList.add("hidden");
-  running = true;
-  applyShot(shotMode);
+  flying = true;
+  shotState(shot);
 } else {
-  log(world, "Awaiting launch orders.", "sys");
-  refreshPanels();
+  logMsg(world, "Awaiting launch orders.", "sys");
+  syncHud();
 }
 requestAnimationFrame(frame);

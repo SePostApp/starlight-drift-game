@@ -1,120 +1,136 @@
-// Starlight Drift — world state: the ship, the worlds, resources, and the log.
-import { CONFIG } from "./config.js";
-import { makeStars } from "./random.js";
+// Starlight Drift — the state of the world: the ship, the six worlds, the
+// ledger of what has been found, and the ship's log.
+//
+// Nothing here touches the screen or the keyboard. It only answers the
+// questions the game loop asks: where is a world now, can a scan start,
+// what happens when one finishes, what does drifting close earn.
+import { CFG } from "./config.js";
+import { buildStars } from "./random.js";
 
+// A fresh run: the ship parked just below the star, tanks full, chart empty.
 export function createWorld() {
-  const planets = CONFIG.planets.map((p, i) => ({
+  const planets = CFG.planets.map((p, i) => ({
     ...p,
-    angle: (i / CONFIG.planets.length) * Math.PI * 2 + 0.35,
-    orbitSpeed: 0.02 + (i % 3) * 0.006,
+    // Worlds start spread around the star and drift along their orbits.
+    angle: (i / CFG.planets.length) * Math.PI * 2 + 0.35,
+    speed: 0.02 + (i % 3) * 0.006,
     scanned: false,
-    harvested: false,
-    x: 0, y: 0,
+    scooped: false,
   }));
   return {
     time: 0,
-    stars: makeStars(420, CONFIG.worldRadius + 250),
+    stars: buildStars(420, CFG.edge + 250),
     planets,
     ship: {
-      x: 0, y: 260, vx: 0, vy: 0, angle: -Math.PI / 2,
-      fuel: CONFIG.ship.startFuel, thrusting: false,
+      x: 0, y: 260, vx: 0, vy: 0,
+      heading: -Math.PI / 2,
+      fuel: CFG.ship.startFuel,
+      burning: false,
     },
     credits: 0,
     cargo: 0,
     charted: 0,
-    log: [],
-    scan: null,          // { planet, startedAt } while a scan is running
-    particles: [],       // engine exhaust + harvest sparkles
-    message: "",
-    messageAt: 0,
+    entries: [],
+    scan: null, // { planet, startedAt, dur } while a scan is running
+    motes: [], // engine flame and harvest sparks, fading over time
+    toast: "",
+    toastAt: 0,
     won: false,
-    over: false,
+    lost: false,
   };
 }
 
-export function log(world, text, kind = "") {
-  world.log.push({ text, kind, at: world.time });
-  if (world.log.length > 60) world.log.shift();
+// Write one line to the ship's log. The panel keeps the last sixty.
+export function logMsg(world, text, kind = "") {
+  world.entries.push({ text, kind, at: world.time });
+  if (world.entries.length > 60) world.entries.shift();
 }
 
-export function planetPos(p, time) {
-  const a = p.angle + time * p.orbitSpeed;
-  return { x: CONFIG.star.x + Math.cos(a) * p.orbit, y: CONFIG.star.y + Math.sin(a) * p.orbit };
+// Where a world is right now: its orbit, its starting angle, its speed.
+export function planetAt(p, time) {
+  const a = p.angle + time * p.speed;
+  return { x: CFG.star.x + Math.cos(a) * p.orbit, y: CFG.star.y + Math.sin(a) * p.orbit };
 }
 
-export function dist(ax, ay, bx, by) {
+export function distance(ax, ay, bx, by) {
   return Math.hypot(ax - bx, ay - by);
 }
 
-// Try to start a scan of the nearest unscanned world within range.
-// Returns the planet or null.
-export function tryScan(world) {
+// The nearest unscanned world inside scanner reach, or null. Starting a
+// scan costs fuel; without it the scanner stays dark.
+export function startScan(world) {
   const s = world.ship;
-  let best = null, bestD = Infinity;
+  let best = null;
+  let bestD = Infinity;
   for (const p of world.planets) {
     if (p.scanned) continue;
-    const pos = planetPos(p, world.time);
-    const d = dist(s.x, s.y, pos.x, pos.y) - p.size;
-    if (d < CONFIG.ship.scanRange && d < bestD) { best = p; bestD = d; }
+    const pos = planetAt(p, world.time);
+    const d = distance(s.x, s.y, pos.x, pos.y) - p.radius;
+    if (d < CFG.ship.scanReach && d < bestD) {
+      best = p;
+      bestD = d;
+    }
   }
   if (!best) return null;
-  if (s.fuel < CONFIG.ship.fuelPerScan) return "nofuel";
-  world.scan = { planet: best, startedAt: world.time, dur: CONFIG.scanTimeMs / 1000 };
+  if (s.fuel < CFG.ship.fuelScan) return "nofuel";
+  world.scan = { planet: best, startedAt: world.time, dur: CFG.scanMs / 1000 };
   return best;
 }
 
-// Finish a scan: chart the world, pay the bonus, log it.
-export function finishScan(world) {
+// A finished scan charts the world, pays the survey bonus and logs it.
+export function completeScan(world) {
   const p = world.scan.planet;
   world.scan = null;
   if (p.scanned) return;
   p.scanned = true;
   world.charted += 1;
-  world.credits += CONFIG.scanBonus;
-  world.ship.fuel = Math.max(0, world.ship.fuel - CONFIG.ship.fuelPerScan);
-  log(world, `Charted ${p.name}. ${p.flavor}`, "good");
-  log(world, `Survey bonus +${CONFIG.scanBonus} credits.`, "good");
+  world.credits += CFG.chartPay;
+  world.ship.fuel = Math.max(0, world.ship.fuel - CFG.ship.fuelScan);
+  logMsg(world, `Charted ${p.name}. ${p.blurb}`, "good");
+  logMsg(world, `Survey bonus +${CFG.chartPay} credits.`, "good");
   if (world.charted >= world.planets.length) {
     world.won = true;
-    log(world, "All six worlds charted. The map of Halcyon is complete — bring her home, pilot.", "good");
+    logMsg(world, "All six worlds charted. The map of Halcyon is complete — bring her home, pilot.", "good");
   }
 }
 
-// Drift close to a world to harvest its resource (once per world).
-export function tryHarvest(world) {
+// Drift close to a world and its yield comes aboard, once per world.
+export function collectIfClose(world) {
   const s = world.ship;
   for (const p of world.planets) {
-    if (p.harvested) continue;
-    const pos = planetPos(p, world.time);
-    const d = dist(s.x, s.y, pos.x, pos.y) - p.size;
-    if (d < CONFIG.ship.collectRange) {
-      p.harvested = true;
+    if (p.scooped) continue;
+    const pos = planetAt(p, world.time);
+    const d = distance(s.x, s.y, pos.x, pos.y) - p.radius;
+    if (d < CFG.ship.scoopReach) {
+      p.scooped = true;
       world.cargo += p.yield;
-      world.credits += p.yield * CONFIG.creditsPerYield;
-      log(world, `Harvested ${p.yield} units of ${p.resource} from ${p.name}. +${p.yield} credits.`, "good");
-      spawnSparkles(world, pos.x, pos.y, p.color);
+      world.credits += p.yield * CFG.payPerUnit;
+      logMsg(world, `Harvested ${p.yield} units of ${p.resource} from ${p.name}. +${p.yield} credits.`, "good");
+      burst(world, pos.x, pos.y, p.color);
       return p;
     }
   }
   return null;
 }
 
-export function spawnSparkles(world, x, y, color) {
-  for (let i = 0; i < 26; i++) {
+// A spray of coloured sparks at a harvest.
+export function burst(world, x, y, color) {
+  for (let i = 0; i < 26; i += 1) {
     const a = Math.random() * Math.PI * 2;
     const sp = 40 + Math.random() * 140;
-    world.particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.7 + Math.random() * 0.5, color });
+    world.motes.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.7 + Math.random() * 0.5, color });
   }
 }
 
-export function spawnExhaust(world) {
+// One puff of engine flame behind the ship.
+export function puff(world) {
   const s = world.ship;
-  const bx = s.x - Math.cos(s.angle) * 16;
-  const by = s.y - Math.sin(s.angle) * 16;
-  world.particles.push({
+  const bx = s.x - Math.cos(s.heading) * 16;
+  const by = s.y - Math.sin(s.heading) * 16;
+  world.motes.push({
     x: bx, y: by,
-    vx: -Math.cos(s.angle) * 90 + (Math.random() - 0.5) * 40,
-    vy: -Math.sin(s.angle) * 90 + (Math.random() - 0.5) * 40,
+    vx: -Math.cos(s.heading) * 90 + (Math.random() - 0.5) * 40,
+    vy: -Math.sin(s.heading) * 90 + (Math.random() - 0.5) * 40,
     life: 0.35 + Math.random() * 0.25,
     color: "#ffb347",
   });
