@@ -142,6 +142,11 @@ function tick(dt) {
     s.burning = true;
     puff(world);
   }
+  // Warn once when the tanks run low, while there is still time to act.
+  if (s.fuel < 20 && !world.fuelWarned) {
+    world.fuelWarned = true;
+    logMsg(world, "Fuel low — chart a world or turn for home soon.", "warn");
+  }
   if (ctl.braking()) {
     const hold = Math.pow(CFG.ship.brakeHold, dt * 60);
     s.vx *= hold;

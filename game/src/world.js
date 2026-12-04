@@ -37,6 +37,7 @@ export function createWorld() {
     toastAt: 0,
     won: false,
     lost: false,
+    fuelWarned: false,
   };
 }
 
